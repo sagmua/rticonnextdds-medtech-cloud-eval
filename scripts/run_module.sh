@@ -33,27 +33,54 @@ if [[ ! -f "$REPO_DIR/launch.py" ]]; then
   exit 1
 fi
 
-if [[ -z "${NDDSHOME:-}" ]]; then
+cloud_mode="${MEDTECH_CLOUD:-0}"
+sdk_env=
+if [[ "$cloud_mode" == 1 ]]; then
+  if [[ -z "${NDDSHOME:-}" || -z "${CONNEXTDDS_ARCH:-}" ]]; then
+    sdk_root="${NDDSHOME:-/opt/rti.com/rti_connext_dds-current}"
+    sdk_scripts="$sdk_root/resource/scripts"
+    if [[ -n "${CONNEXTDDS_ARCH:-}" ]]; then
+      sdk_env="$sdk_scripts/rtisetenv_${CONNEXTDDS_ARCH}.bash"
+    else
+      sdk_candidates=("$sdk_scripts"/rtisetenv_*.bash)
+      if [[ ${#sdk_candidates[@]} -ne 1 ]]; then
+        echo "error: multiple SDK environment scripts under $sdk_scripts; source the appropriate rtisetenv_<arch>.bash first." >&2
+        exit 1
+      fi
+      sdk_env="${sdk_candidates[0]}"
+    fi
+    if [[ ! -f "$sdk_env" ]]; then
+      echo "error: no matching SDK environment script under $sdk_scripts." >&2
+      exit 1
+    fi
+  fi
+elif [[ -z "${NDDSHOME:-}" ]]; then
   echo "NDDSHOME is not set. Trying to auto-detect a local Connext 7.7 install..."
   CANDIDATE=$(ls -d /Applications/rti_connext_dds-7.7.0 2>/dev/null | head -1 || true)
   if [[ -z "$CANDIDATE" ]]; then
     echo "error: could not find a Connext install. Set NDDSHOME and source rtisetenv_<arch> first." >&2
     exit 1
   fi
-  SETENV=$(ls "$CANDIDATE"/resource/scripts/rtisetenv_*.bash 2>/dev/null | head -1 || true)
-  if [[ -z "$SETENV" ]]; then
+  sdk_env=$(ls "$CANDIDATE"/resource/scripts/rtisetenv_*.bash 2>/dev/null | head -1 || true)
+  if [[ -z "$sdk_env" ]]; then
     echo "error: could not find an rtisetenv_<arch> script under $CANDIDATE/resource/scripts." >&2
     exit 1
   fi
-  echo "Sourcing $SETENV"
+fi
+
+if [[ -n "$sdk_env" ]]; then
+  echo "Sourcing $sdk_env"
   set +u
   # shellcheck disable=SC1090
-  source "$SETENV"
+  source "$sdk_env"
   set -u
+fi
+if [[ "$cloud_mode" == 1 && ( -z "${NDDSHOME:-}" || -z "${CONNEXTDDS_ARCH:-}" ) ]]; then
+  echo "error: the Connext SDK environment must set NDDSHOME and CONNEXTDDS_ARCH." >&2
+  exit 1
 fi
 
 cd "$REPO_DIR"
-cloud_mode="${MEDTECH_CLOUD:-0}"
 
 if [[ "$cloud_mode" != 1 ]]; then
   venv_dir="${MEDTECH_VENV:-$REPO_DIR/.venv}"
@@ -87,11 +114,21 @@ if [[ "$mode" == setup ]]; then
 
   echo "Building Module 01 (C++ targets + Python type support)..."
   if [[ "$cloud_mode" == 1 ]]; then
-    if [[ ! -f /opt/medtech-deps/connext-cmake-utils/cmake/Modules/FindRTIConnextDDS.cmake ]]; then
-      echo "error: offline Connext CMake utilities are missing; rebuild the Playground image." >&2
+    sdk_modules="$NDDSHOME/resource/cmake"
+    if [[ ! -r "$sdk_modules/FindRTIConnextDDS.cmake" ]]; then
+      echo "error: FindRTIConnextDDS.cmake is missing or unreadable under $sdk_modules." >&2
       exit 1
     fi
-    python3 build.py -DFETCHCONTENT_SOURCE_DIR_RTICONNEXTDDS-CMAKE-UTILS=/opt/medtech-deps/connext-cmake-utils -- --target module-01
+    # Match the directory layout expected by the pinned project's FetchContent.
+    cmake_shim="$PWD/build/.medtech-cmake-utils"
+    modules_link="$cmake_shim/cmake/Modules"
+    mkdir -p "$cmake_shim/cmake"
+    if [[ -e "$modules_link" && ! -L "$modules_link" ]]; then
+      echo "error: cannot create the SDK module link over $modules_link." >&2
+      exit 1
+    fi
+    ln -sfn "$sdk_modules" "$modules_link"
+    python3 build.py "-DFETCHCONTENT_SOURCE_DIR_RTICONNEXTDDS-CMAKE-UTILS=$cmake_shim" -- --target module-01
   else
     python3 build.py -- --target module-01
   fi

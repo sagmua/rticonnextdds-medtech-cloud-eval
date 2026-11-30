@@ -262,13 +262,55 @@ def test_helper_routes_grid_and_browser_modes_without_legacy_upstream_flags(tmp_
     result = subprocess.run(
         ["bash", str(runner), "--launch-only", mode, "Arm", "--secure"],
         capture_output=True, text=True,
-        env={**os.environ, "NDDSHOME": str(tmp_path), "MEDTECH_VENV": str(source / ".venv"),
+        env={**os.environ, "MEDTECH_CLOUD": "0", "NDDSHOME": str(tmp_path), "MEDTECH_VENV": str(source / ".venv"),
              "PATH": str(tools) + os.pathsep + os.environ["PATH"]},
     )
     assert result.returncode == 0, result.stderr
     arguments = result.stdout.splitlines()[1:]
     arguments[0] = Path(arguments[0]).name
     assert arguments == expected
+
+
+@pytest.mark.parametrize("mode", ["--setup-only", "--launch-only"])
+def test_cloud_runner_sources_sdk_without_terminal_architecture(tmp_path, mode):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    runner = scripts / "run_module.sh"
+    runner.write_text((ROOT / "scripts/run_module.sh").read_text())
+    source = tmp_path / "medtech-reference-architecture"
+    source.mkdir()
+    (source / "launch.py").touch()
+    sdk = tmp_path / "sdk"
+    sdk_scripts = sdk / "resource/scripts"
+    sdk_scripts.mkdir(parents=True)
+    (sdk_scripts / "rtisetenv_test.bash").write_text("export CONNEXTDDS_ARCH=test-arch\n")
+    modules = sdk / "resource/cmake"
+    modules.mkdir()
+    (modules / "FindRTIConnextDDS.cmake").touch()
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    python = tools / "python3"
+    python.write_text('#!/bin/sh\n[ "$CONNEXTDDS_ARCH" = test-arch ] || exit 1\nprintf "%s\\n" "$@"\n')
+    python.chmod(0o755)
+    env = {
+        **os.environ,
+        "NDDSHOME": str(sdk),
+        "MEDTECH_CLOUD": "1",
+        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+    }
+    env.pop("CONNEXTDDS_ARCH", None)
+    env.pop("BASH_ENV", None)
+    args = [mode] if mode == "--setup-only" else [mode, "Arm", "--vscode"]
+    result = subprocess.run(["bash", str(runner), *args], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    shim = source / "build/.medtech-cmake-utils"
+    if mode == "--setup-only":
+        assert (shim / "cmake/Modules").is_symlink()
+        assert (shim / "cmake/Modules").resolve() == modules.resolve()
+        assert f"-DFETCHCONTENT_SOURCE_DIR_RTICONNEXTDDS-CMAKE-UTILS={shim.resolve()}" in result.stdout
+    else:
+        assert str(scripts / "medtech_grid.py") in result.stdout
+        assert not shim.exists()
 
 
 @pytest.mark.parametrize("command", ["build", "start", "stop", "restart"])
